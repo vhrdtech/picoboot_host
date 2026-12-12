@@ -47,7 +47,9 @@ commit `731f83f`, CLT-21).
 - ✅ **IMG-4 ELF images** — `Image::from_elf(bytes)` (feature `elf`, `image.rs`): the `PT_LOAD` segments of a
   32-bit ELF, taken by physical address (`p_paddr`, the flash load address) rather than `p_vaddr` (where a RAM-
   resident segment runs from), so `.data` segments copied to RAM at startup land at their flash LMA. Segments with
-  no file bytes (`NOLOAD`, pure `.bss`) are skipped. A load segment with file bytes outside the flash XIP window
+  no file bytes (`NOLOAD`, pure `.bss`) are skipped, and so are segments whose file bytes hold no allocated section
+  with contents (`rust-lld` gives a `.bss` segment file bytes when an empty `PROGBITS` section such as embassy's
+  RP2350 `.end_block` follows it). A load segment with file bytes outside the flash XIP window
   (`0x1000_0000..0x2000_0000`, same on RP2040 and RP2350) is an error; a RAM-only image isn't supported (💡 IMG-5).
   Parsed with `object` (`read_core` + `elf`, default features off): no `-sys` crate, pure Rust.
 - 💡 **IMG-5 RAM-load images** — an ELF (or other image) meant to run from RAM, loaded and started directly rather

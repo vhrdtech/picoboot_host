@@ -103,12 +103,14 @@ impl Image {
 
     /// The flash `PT_LOAD` segments of an ELF file, by physical address (`p_paddr`, the load address a segment is
     /// placed at — as opposed to `p_vaddr`, the address it runs from, for a segment copied to RAM at startup).
-    /// Segments with no file bytes (`NOLOAD`, pure `.bss`) are skipped; a load segment with file bytes that land
-    /// outside flash is an error (a RAM-only image isn't supported yet, IMG-5).
+    /// Segments with no file bytes (`NOLOAD`, pure `.bss`) are skipped, and so are segments whose file bytes hold no
+    /// section with contents: `rust-lld` gives a `.bss` segment file bytes when an empty `PROGBITS` section follows
+    /// it in the linker script (embassy's RP2350 `.end_block`). A load segment with contents outside flash is an
+    /// error (a RAM-only image isn't supported yet, IMG-5).
     #[cfg(feature = "elf")]
     pub fn from_elf(bytes: &[u8]) -> Result<Self, Error> {
-        use object::elf::PT_LOAD;
-        use object::read::elf::{ElfFile32, ProgramHeader};
+        use object::elf::{PT_LOAD, SHF_ALLOC, SHT_NOBITS};
+        use object::read::elf::{ElfFile32, ProgramHeader, SectionHeader};
         use object::{Endianness, FileKind};
 
         let kind = FileKind::parse(bytes).map_err(|e| Error::Image(format!("ELF: {e}")))?;
@@ -120,6 +122,7 @@ impl Image {
         let elf =
             ElfFile32::<Endianness>::parse(bytes).map_err(|e| Error::Image(format!("ELF: {e}")))?;
         let endian = elf.endian();
+        let sections = elf.elf_section_table();
         let mut image = Image::default();
         for seg in elf.elf_program_headers() {
             if seg.p_type(endian) != PT_LOAD {
@@ -127,6 +130,19 @@ impl Image {
             }
             let filesz = seg.p_filesz(endian);
             if filesz == 0 {
+                continue;
+            }
+            let offset = seg.p_offset(endian);
+            let has_contents = sections.iter().any(|section| {
+                let start = section.sh_offset(endian);
+                section.sh_type(endian) != SHT_NOBITS
+                    && section.sh_flags(endian).0 & SHF_ALLOC.0 != 0
+                    && section.sh_size(endian) != 0
+                    && start >= offset
+                    && start < offset + filesz
+            });
+            // without section headers the segment's file bytes are all there is to go by
+            if !sections.is_empty() && !has_contents {
                 continue;
             }
             let paddr = seg.p_paddr(endian);
@@ -320,10 +336,26 @@ pub(crate) mod tests {
         pub memsz: u32,
     }
 
+    /// A section header to build into a test ELF file with [elf32_sections]: it starts at the file bytes of
+    /// segment `seg`.
+    #[cfg(feature = "elf")]
+    pub(crate) struct ElfSection {
+        pub seg: usize,
+        pub sh_type: u32,
+        pub flags: u32,
+        pub size: u32,
+    }
+
     /// A minimal 32-bit little-endian ELF file (as `arm-none-eabi-gcc`/`rust-lld` produce) with one `PT_LOAD`
-    /// segment per `seg`, back to back in the file.
+    /// segment per `seg`, back to back in the file, and no section headers.
     #[cfg(feature = "elf")]
     pub(crate) fn elf32(segs: &[ElfSeg]) -> Vec<u8> {
+        elf32_sections(segs, &[])
+    }
+
+    /// [elf32] with a section header table after the segments' bytes: the null section, then `sections`.
+    #[cfg(feature = "elf")]
+    pub(crate) fn elf32_sections(segs: &[ElfSeg], sections: &[ElfSection]) -> Vec<u8> {
         const EHDR_LEN: u32 = 52;
         const PHDR_LEN: u32 = 32;
         let mut bytes = vec![0u8; (EHDR_LEN + PHDR_LEN * segs.len() as u32) as usize];
@@ -340,7 +372,9 @@ pub(crate) mod tests {
         bytes[44..46].copy_from_slice(&(segs.len() as u16).to_le_bytes()); // e_phnum
 
         let mut data_off = bytes.len() as u32;
+        let mut seg_offsets = Vec::new();
         for (i, seg) in segs.iter().enumerate() {
+            seg_offsets.push(data_off);
             let p = (EHDR_LEN + PHDR_LEN * i as u32) as usize;
             bytes[p..p + 4].copy_from_slice(&1u32.to_le_bytes()); // p_type = PT_LOAD
             bytes[p + 4..p + 8].copy_from_slice(&data_off.to_le_bytes()); // p_offset
@@ -352,6 +386,33 @@ pub(crate) mod tests {
         }
         for seg in segs {
             bytes.extend_from_slice(seg.data);
+        }
+        if !sections.is_empty() {
+            const SHDR_LEN: u16 = 40;
+            // the section names: one empty name
+            let strtab_off = bytes.len() as u32;
+            bytes.push(0);
+            let shoff = bytes.len() as u32;
+            let shnum = sections.len() as u16 + 2;
+            bytes[32..36].copy_from_slice(&shoff.to_le_bytes()); // e_shoff
+            bytes[46..48].copy_from_slice(&SHDR_LEN.to_le_bytes()); // e_shentsize
+            bytes[48..50].copy_from_slice(&shnum.to_le_bytes()); // e_shnum
+            bytes[50..52].copy_from_slice(&(shnum - 1).to_le_bytes()); // e_shstrndx: the last one
+            bytes.extend_from_slice(&[0; SHDR_LEN as usize]); // the null section
+            for section in sections {
+                let mut shdr = [0u8; SHDR_LEN as usize];
+                shdr[4..8].copy_from_slice(&section.sh_type.to_le_bytes());
+                shdr[8..12].copy_from_slice(&section.flags.to_le_bytes());
+                shdr[12..16].copy_from_slice(&segs[section.seg].vaddr.to_le_bytes()); // sh_addr
+                shdr[16..20].copy_from_slice(&seg_offsets[section.seg].to_le_bytes()); // sh_offset
+                shdr[20..24].copy_from_slice(&section.size.to_le_bytes());
+                bytes.extend_from_slice(&shdr);
+            }
+            let mut strtab = [0u8; SHDR_LEN as usize];
+            strtab[4..8].copy_from_slice(&object::elf::SHT_STRTAB.0.to_le_bytes());
+            strtab[16..20].copy_from_slice(&strtab_off.to_le_bytes());
+            strtab[20..24].copy_from_slice(&1u32.to_le_bytes());
+            bytes.extend_from_slice(&strtab);
         }
         bytes
     }
@@ -397,6 +458,78 @@ pub(crate) mod tests {
             data: &[1; 16],
             memsz: 16,
         }]);
+        let err = Image::from_elf(&file).unwrap_err();
+        assert!(err.to_string().contains("not in flash"), "{err}");
+    }
+
+    /// `rust-lld` gives a RAM segment of `.bss` and `.uninit` file bytes when an empty `PROGBITS` section follows
+    /// it in the linker script (embassy's RP2350 `.end_block`): no section with contents, nothing to write.
+    #[cfg(feature = "elf")]
+    #[test]
+    fn elf_ram_segment_without_contents_is_skipped() {
+        use object::elf::{SHF_ALLOC, SHF_WRITE, SHT_NOBITS, SHT_PROGBITS};
+        let alloc = SHF_ALLOC.0 as u32;
+        let file = elf32_sections(
+            &[
+                ElfSeg {
+                    paddr: FLASH_BASE,
+                    vaddr: FLASH_BASE,
+                    data: &[1; 16],
+                    memsz: 16,
+                },
+                ElfSeg {
+                    paddr: 0x2007_0000,
+                    vaddr: 0x2007_0000,
+                    data: &[0; 32],
+                    memsz: 32,
+                },
+            ],
+            &[
+                ElfSection {
+                    seg: 0,
+                    sh_type: SHT_PROGBITS.0,
+                    flags: alloc,
+                    size: 16,
+                },
+                ElfSection {
+                    seg: 1,
+                    sh_type: SHT_NOBITS.0,
+                    flags: alloc | SHF_WRITE.0 as u32,
+                    size: 32,
+                },
+                ElfSection {
+                    // .gnu.sgstubs: empty, at the start of the RAM segment's file bytes
+                    seg: 1,
+                    sh_type: SHT_PROGBITS.0,
+                    flags: alloc,
+                    size: 0,
+                },
+            ],
+        );
+        let image = Image::from_elf(&file).unwrap();
+        assert_eq!(image.segments.len(), 1);
+        assert_eq!(image.segments[0].addr, FLASH_BASE);
+        assert_eq!(image.segments[0].data, [1; 16]);
+    }
+
+    #[cfg(feature = "elf")]
+    #[test]
+    fn elf_ram_segment_with_contents_is_an_error() {
+        use object::elf::{SHF_ALLOC, SHT_PROGBITS};
+        let file = elf32_sections(
+            &[ElfSeg {
+                paddr: 0x2000_0000,
+                vaddr: 0x2000_0000,
+                data: &[1; 16],
+                memsz: 16,
+            }],
+            &[ElfSection {
+                seg: 0,
+                sh_type: SHT_PROGBITS.0,
+                flags: SHF_ALLOC.0 as u32,
+                size: 16,
+            }],
+        );
         let err = Image::from_elf(&file).unwrap_err();
         assert!(err.to_string().contains("not in flash"), "{err}");
     }

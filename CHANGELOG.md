@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### 🐛 Fixes
+
+- `Image::from_elf` skips load segments without section contents, so embassy RP2350 ELFs flash again (IMG-4).
+
 ## [0.1.2] - 2026-11-07
 
 ### 📝 Docs
