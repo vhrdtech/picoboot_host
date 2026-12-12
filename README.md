@@ -1,5 +1,7 @@
 # picoboot_host
 
+[![spirit level](.github/spl-badge.svg)](https://spl.vhrd.tech/tiers/small/)
+
 PICOBOOT host for the Raspberry Pi RP2350 (and RP2040) boot ROM in BOOTSEL mode, in Rust on
 [nusb](https://docs.rs/nusb): read, erase and write flash, query the chip, reboot. What `picotool` does, as a
 library, so a host can update a device it rebooted into BOOTSEL without a button press or a separate tool.

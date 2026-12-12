@@ -24,8 +24,8 @@ pub mod family {
     pub const RP2350_ARM_NS: u32 = 0xe48b_ff5b;
 }
 
-/// Address of the dummy block picotool adds to RP2350 UF2 files as the RP2350-E10 errata workaround; it is not part
-/// of the image and is skipped.
+/// Address of the dummy block picotool adds to RP2350 UF2 files against erratum RP2350-E10; it is not part of the
+/// image and is skipped.
 const RP2350_E10_DUMMY_ADDR: u32 = 0x10ff_ff00;
 
 /// A contiguous run of bytes at a flash address.

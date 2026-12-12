@@ -38,6 +38,12 @@ packet, data phase, zero-length status phase, stalls, `IF_RESET` / `IF_CMD_STATU
 (erase sets bits, write only clears them) — extend it when a new command needs device-side behaviour to test
 against.
 
+## Native crates
+
+`nusb` pulls `io-kit-sys` (its macOS backend, IOKit) and `wasm-bindgen-shared` (its WebUSB backend). Neither is
+built on Linux or Windows, and `nusb` is the reason this crate needs no `libusb`, so spirit_level's `no-sys-crates`
+allows both.
+
 ## Commands
 
 ```sh

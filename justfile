@@ -12,6 +12,7 @@ test:
 lint:
     cargo fmt --check
     cargo clippy --all-targets --all-features -- -D warnings
+    spl check
 
 # picoboot_host is a library crate, no binary to install on this PC
 install:
