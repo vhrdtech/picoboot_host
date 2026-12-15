@@ -32,12 +32,12 @@ commit `731f83f`, CLT-21).
   automatically (the interface is reset first).
 - ✅ **PROTO-3 Core commands** — `EXCLUSIVE_ACCESS`, `EXIT_XIP`, `FLASH_ERASE`, `WRITE`, `READ`, `REBOOT2`
   (RP2350: `Normal` / `FlashUpdate { base }` / `Bootsel`), `GET_INFO` SYS (`get_sys_info`, `chip_id`).
-- 🧪 **PROTO-7 RP2350 partition tables, A/B target, boot info** (`partition.rs`) — `Picoboot::get_info` for any
+- ✅ **PROTO-7 RP2350 partition tables, A/B target, boot info** (`partition.rs`) — `Picoboot::get_info` for any
   `GET_INFO` type; `partition_table()` (`PARTITION`, `PT_INFO | LOCATION_AND_FLAGS`, `None` without a table),
   `uf2_target(family)` (`UF2_TARGET_PARTITION`: the partition of an A/B pair that did not boot), `boot_info()`
   (SYS `BOOT_INFO`: TBYB flags, partition and type of the last boot, the last reboot's parameters, which a firmware
   can use to say why it entered BOOTSEL). `PartitionTable::from_block` reads a `PARTITION_TABLE` block as a
-  firmware carries it. Tested on the simulator, not yet on a chip.
+  firmware carries it. Tested on the simulator and on an RP2350 A2 (truekeys, 15 Dec 2026).
 - 📋 **PROTO-4 RP2040 `REBOOT`** — only `REBOOT2` (RP2350) is implemented; the RP2040 uses the plain `REBOOT` with
   a program counter / stack pointer instead.
 - 📋 **PROTO-5 OTP read/write** — RP2350 `OTP_READ` / `OTP_WRITE` aren't implemented.
