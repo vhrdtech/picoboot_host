@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### 🚀 Features
 
 - RP2350 partition tables, A/B update target and boot info over PICOBOOT (PROTO-7).
