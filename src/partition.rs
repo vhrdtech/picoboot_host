@@ -37,7 +37,7 @@ pub mod flag {
     /// The unpartitioned space takes UF2 blocks of family `ABSOLUTE`.
     pub const ACCEPTS_ABSOLUTE: u32 = 1 << 15;
     /// The partition takes UF2 blocks of family `RP2350_ARM_S`.
-    pub const ACCEPTS_RP2350_ARM_S: u32 = 1 << 17;
+    pub const ACCEPTS_RP2350_ARM_S: u32 = 1 << 17; // spirit-level: allow(exact-units-quantity) _S is Arm Secure, not seconds
     /// The partition has a 64-bit id.
     pub const HAS_ID: u32 = 1 << 0;
     /// The partition has a name.

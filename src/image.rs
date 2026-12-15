@@ -19,9 +19,12 @@ pub mod family {
     pub const ABSOLUTE: u32 = 0xe48b_ff57;
     /// Not a chip: data blocks.
     pub const DATA: u32 = 0xe48b_ff58;
-    pub const RP2350_ARM_S: u32 = 0xe48b_ff59;
+    /// RP2350 Arm Secure images.
+    pub const RP2350_ARM_S: u32 = 0xe48b_ff59; // spirit-level: allow(exact-units-quantity) _S is Arm Secure, not seconds
+    /// RP2350 RISC-V images.
     pub const RP2350_RISCV: u32 = 0xe48b_ff5a;
-    pub const RP2350_ARM_NS: u32 = 0xe48b_ff5b;
+    /// RP2350 Arm Non-secure images.
+    pub const RP2350_ARM_NS: u32 = 0xe48b_ff5b; // spirit-level: allow(exact-units-quantity) _NS is Arm Non-secure, not nanoseconds
 }
 
 /// The ELF section with an RP2350 firmware's partition table: not loaded with the image (an `INFO` section), as the
