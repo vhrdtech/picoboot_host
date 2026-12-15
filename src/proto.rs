@@ -218,9 +218,14 @@ impl Reboot2 {
 
 /// `GET_INFO` for the system info `flags`.
 pub fn get_sys_info(flags: u32, max_len: u32) -> Cmd {
+    get_info(GET_INFO_SYS, flags, max_len)
+}
+
+/// `GET_INFO` of `info_type` (`bType`) with `param0` (`dParam0`).
+pub fn get_info(info_type: u8, param0: u32, max_len: u32) -> Cmd {
     let mut args = [0u8; 16];
-    args[0] = GET_INFO_SYS;
-    args[4..8].copy_from_slice(&flags.to_le_bytes());
+    args[0] = info_type;
+    args[4..8].copy_from_slice(&param0.to_le_bytes());
     Cmd::new(CmdId::GetInfo, &args, max_len)
 }
 

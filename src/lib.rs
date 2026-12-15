@@ -5,12 +5,15 @@
 //! - [Picoboot] runs commands over any [PicobootIo]: [usb::NusbIo] on a real device, [sim::SimRp2350] (feature
 //!   `sim`) in tests.
 //! - [Image] holds what to write, from a UF2 file or a raw binary; [Picoboot::flash] erases, writes and verifies it.
+//! - [Picoboot::partition_table], [Picoboot::uf2_target] and [Picoboot::boot_info] read an RP2350's partition table,
+//!   the partition of an A/B pair an update goes to, and how it last booted ([partition]).
 //! - [usb::list] finds BOOTSEL devices, [usb::open] opens one by its USB serial number: the chip id, the same that a
 //!   firmware puts into its own serial number so the host finds the unit again after the reboot (see
 //!   `wire_weaver_client::follow`).
 
 pub mod image;
 pub mod io;
+pub mod partition;
 pub mod proto;
 #[cfg(feature = "sim")]
 pub mod sim;
@@ -22,6 +25,7 @@ mod client;
 pub use client::{Picoboot, Progress, Stage};
 pub use image::Image;
 pub use io::{IoError, PicobootIo};
+pub use partition::{BootInfo, Partition, PartitionTable, Uf2Target};
 pub use proto::Status;
 
 #[derive(Debug, thiserror::Error)]

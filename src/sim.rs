@@ -9,7 +9,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::image::family;
 use crate::io::{IoError, PicobootIo};
+use crate::partition::{self, BootInfo, PartitionTable, boot_type};
 use crate::proto::{
     self, CMD_LEN, Cmd, CmdId, CmdStatus, FLASH_BASE, FLASH_PAGE_SIZE, FLASH_SECTOR_SIZE, Status,
 };
@@ -52,6 +54,9 @@ struct State {
     reboot: Option<RebootRequest>,
     commands: Vec<CmdId>,
     fail_next: Option<(CmdId, Status)>,
+    /// The table the boot ROM found at flash offset 0 when it booted ([SimRp2350::reset]).
+    partition_table: Option<PartitionTable>,
+    boot_info: BootInfo,
 }
 
 impl SimRp2350 {
@@ -74,6 +79,15 @@ impl SimRp2350 {
                 reboot: None,
                 commands: vec![],
                 fail_next: None,
+                partition_table: None,
+                boot_info: BootInfo {
+                    tbyb_and_update: 0,
+                    partition: -1,
+                    boot_type: boot_type::BOOTSEL,
+                    diagnostic_partition: -1,
+                    diagnostic: 0,
+                    reboot_params: [0, 0],
+                },
             })),
         }
     }
@@ -107,15 +121,23 @@ impl SimRp2350 {
         self.state.lock().unwrap().commands.clone()
     }
 
-    /// The device reset: the boot ROM starts over (no command in progress, no reboot request), flash is kept.
+    /// The device reset: the boot ROM starts over (no command in progress, no reboot request), flash is kept, and
+    /// it loads the partition table at flash offset 0, if there is one.
     pub fn reset(&self) {
         let mut s = self.state.lock().unwrap();
+        s.partition_table = PartitionTable::from_block(&s.flash[..FLASH_SECTOR_SIZE]).ok();
         s.phase = Phase::Idle;
         s.stalled = false;
         s.status.in_progress = false;
         s.exclusive = 0;
         s.reboot = None;
         s.fail_next = None;
+    }
+
+    /// How the chip last booted, for `GET_INFO` SYS BOOT_INFO; its partition decides where an update of an A/B pair
+    /// goes.
+    pub fn set_boot_info(&self, info: BootInfo) {
+        self.state.lock().unwrap().boot_info = info;
     }
 
     /// Refuse the next `cmd` with `status`.
@@ -196,14 +218,50 @@ impl State {
                 Ok(None)
             }
             CmdId::GetInfo => {
-                if cmd.args[0] != proto::GET_INFO_SYS {
-                    return Err(Status::InvalidArg);
-                }
-                let flags = cmd.arg_u32(1) & proto::SYS_INFO_CHIP_INFO;
-                let mut words = vec![0u32, flags];
-                if flags & proto::SYS_INFO_CHIP_INFO != 0 {
-                    // package selection, then the chip id
-                    words.extend([0, self.chip_id as u32, (self.chip_id >> 32) as u32]);
+                let param0 = cmd.arg_u32(1);
+                let mut words = vec![0u32];
+                match cmd.args[0] {
+                    proto::GET_INFO_SYS => {
+                        let flags =
+                            param0 & (proto::SYS_INFO_CHIP_INFO | partition::SYS_INFO_BOOT_INFO);
+                        words.push(flags);
+                        if flags & proto::SYS_INFO_CHIP_INFO != 0 {
+                            // package selection, then the chip id
+                            words.extend([0, self.chip_id as u32, (self.chip_id >> 32) as u32]);
+                        }
+                        if flags & partition::SYS_INFO_BOOT_INFO != 0 {
+                            words.extend(self.boot_info.words());
+                        }
+                    }
+                    partition::GET_INFO_PARTITION => {
+                        let flags =
+                            param0 & (partition::PT_INFO | partition::PT_LOCATION_AND_FLAGS);
+                        words.push(flags);
+                        let table = self.partition_table.clone().unwrap_or_default();
+                        if flags & partition::PT_INFO != 0 {
+                            let present = (self.partition_table.is_some() as u32) << 8;
+                            let last_sector = (self.flash.len() / FLASH_SECTOR_SIZE) as u32 - 1;
+                            words.extend([
+                                table.partitions.len() as u32 | present,
+                                partition::PERMISSIONS | last_sector << 13,
+                                table.unpartitioned_flags,
+                            ]);
+                        }
+                        if flags & partition::PT_LOCATION_AND_FLAGS != 0 {
+                            for p in &table.partitions {
+                                words.extend([p.location, p.flags]);
+                            }
+                        }
+                    }
+                    partition::GET_INFO_UF2_TARGET_PARTITION => match self.uf2_target(param0) {
+                        Some(n) => {
+                            let p = self.partition_table.as_ref().unwrap().partitions[n as usize];
+                            words.extend([n as u32, p.location, p.flags]);
+                        }
+                        None if self.partition_table.is_none() => words.extend([0xff, 0, 0]),
+                        None => words.push(0xffff_ffff),
+                    },
+                    _ => return Err(Status::InvalidArg),
                 }
                 words[0] = words.len() as u32 - 1;
                 let mut data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -211,6 +269,31 @@ impl State {
                 Ok(Some(data))
             }
             _ => Ok(None),
+        }
+    }
+
+    /// The partition a UF2 of `family` goes to: the first that takes the family, and of an A/B pair the one that did
+    /// not boot last (A when neither did). Only the RP2350 Arm Secure family is simulated.
+    fn uf2_target(&self, uf2_family: u32) -> Option<u8> {
+        let table = self.partition_table.as_ref()?;
+        if uf2_family != family::RP2350_ARM_S {
+            return None;
+        }
+        let n = table
+            .partitions
+            .iter()
+            .position(|p| p.flags & partition::flag::ACCEPTS_RP2350_ARM_S != 0)?
+            as u8;
+        let a = table.partitions[n as usize].a_partition().unwrap_or(n);
+        let b = table
+            .partitions
+            .iter()
+            .position(|p| p.a_partition() == Some(a))
+            .map(|b| b as u8);
+        match b {
+            Some(b) if self.boot_info.booted_partition() == Some(a) => Some(b),
+            Some(_) => Some(a),
+            None => Some(n),
         }
     }
 
@@ -503,5 +586,58 @@ mod tests {
         sim.preload(FLASH_BASE, &[0x0F; 256]);
         pb.write(FLASH_BASE, &[0xF0; 256]).await.unwrap();
         assert_eq!(sim.flash(FLASH_BASE, 1), [0x00]);
+    }
+
+    #[tokio::test]
+    async fn partition_table_and_uf2_target() {
+        use crate::image::family;
+        use crate::partition::tests::ab_block;
+        use crate::partition::{BootInfo, Uf2Target, boot_info_flag, boot_type};
+
+        let sim = SimRp2350::new(CHIP_ID, 4 * 1024 * 1024);
+        let mut pb = Picoboot::new(sim.clone()).await.unwrap();
+        assert_eq!(pb.partition_table().await.unwrap(), None);
+        assert_eq!(
+            pb.uf2_target(family::RP2350_ARM_S).await.unwrap(),
+            Uf2Target::Absolute
+        );
+
+        // the table is written, the ROM loads it when it boots next
+        sim.preload(FLASH_BASE, &ab_block());
+        sim.reset();
+        let mut pb = Picoboot::new(sim.clone()).await.unwrap();
+        let table = pb.partition_table().await.unwrap().unwrap();
+        assert!(table.same_partitions(&PartitionTable::from_block(&ab_block()).unwrap()));
+        let Uf2Target::Partition(0, a) = pb.uf2_target(family::RP2350_ARM_S).await.unwrap() else {
+            panic!("nothing booted yet: A")
+        };
+        assert_eq!(a.start(), 0x2000);
+        assert_eq!(
+            pb.uf2_target(family::RP2040).await.unwrap(),
+            Uf2Target::None
+        );
+
+        // B booted on trial: the next update goes to A, B booted from A: to B
+        let mut info = BootInfo {
+            tbyb_and_update: boot_info_flag::BUY_PENDING,
+            partition: 1,
+            boot_type: boot_type::FLASH_UPDATE,
+            diagnostic_partition: -1,
+            diagnostic: 0,
+            reboot_params: [0x1f_d000, 0],
+        };
+        sim.set_boot_info(info);
+        assert_eq!(pb.boot_info().await.unwrap(), info);
+        assert!(matches!(
+            pb.uf2_target(family::RP2350_ARM_S).await.unwrap(),
+            Uf2Target::Partition(0, _)
+        ));
+        info.partition = 0;
+        sim.set_boot_info(info);
+        let Uf2Target::Partition(1, b) = pb.uf2_target(family::RP2350_ARM_S).await.unwrap() else {
+            panic!("A booted: B")
+        };
+        assert_eq!(b.start(), 0x1f_d000);
+        assert_eq!(pb.chip_id().await.unwrap(), CHIP_ID, "SYS still answers");
     }
 }

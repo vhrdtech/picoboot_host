@@ -32,6 +32,12 @@ commit `731f83f`, CLT-21).
   automatically (the interface is reset first).
 - ✅ **PROTO-3 Core commands** — `EXCLUSIVE_ACCESS`, `EXIT_XIP`, `FLASH_ERASE`, `WRITE`, `READ`, `REBOOT2`
   (RP2350: `Normal` / `FlashUpdate { base }` / `Bootsel`), `GET_INFO` SYS (`get_sys_info`, `chip_id`).
+- 🧪 **PROTO-7 RP2350 partition tables, A/B target, boot info** (`partition.rs`) — `Picoboot::get_info` for any
+  `GET_INFO` type; `partition_table()` (`PARTITION`, `PT_INFO | LOCATION_AND_FLAGS`, `None` without a table),
+  `uf2_target(family)` (`UF2_TARGET_PARTITION`: the partition of an A/B pair that did not boot), `boot_info()`
+  (SYS `BOOT_INFO`: TBYB flags, partition and type of the last boot, the last reboot's parameters, which a firmware
+  can use to say why it entered BOOTSEL). `PartitionTable::from_block` reads a `PARTITION_TABLE` block as a
+  firmware carries it. Tested on the simulator, not yet on a chip.
 - 📋 **PROTO-4 RP2040 `REBOOT`** — only `REBOOT2` (RP2350) is implemented; the RP2040 uses the plain `REBOOT` with
   a program counter / stack pointer instead.
 - 📋 **PROTO-5 OTP read/write** — RP2350 `OTP_READ` / `OTP_WRITE` aren't implemented.
@@ -52,6 +58,10 @@ commit `731f83f`, CLT-21).
   RP2350 `.end_block` follows it). A load segment with file bytes outside the flash XIP window
   (`0x1000_0000..0x2000_0000`, same on RP2040 and RP2350) is an error; a RAM-only image isn't supported (💡 IMG-5).
   Parsed with `object` (`read_core` + `elf`, default features off): no `-sys` crate, pure Rust.
+- 🧪 **IMG-6 Images for a partition** — `Image::into_partition(start, size)` moves an image linked at the XIP base
+  (as an RP2350 runs the partition it boots, datasheet 5.1.19) to the partition's flash offset, an error when it does
+  not fit; `Image::partition_table_from_elf` (feature `elf`) reads the firmware's own table from its
+  `.rp_partition_table` section, which is not loaded with the image.
 - 💡 **IMG-5 RAM-load images** — an ELF (or other image) meant to run from RAM, loaded and started directly rather
   than written to flash. `Image::from_elf` currently errors on a `PT_LOAD` segment outside flash instead.
 
@@ -75,7 +85,9 @@ commit `731f83f`, CLT-21).
 - ✅ **TEST-1 Simulated boot ROM** (`sim.rs`, feature `sim`) — `SimRp2350`: command/data/status phases, stalls on
   refused commands, NOR-flash write semantics (programming only clears bits), `fail_next` to inject a refusal.
   Covers flash+verify+reboot, chip id, refusal recovery, a write without erase failing verify, flashing an ELF
-  image (feature `elf`).
+  image (feature `elf`). It loads a partition table from flash offset 0 on `reset()`, answers `GET_INFO`
+  `PARTITION` and `UF2_TARGET_PARTITION` (Arm Secure only; the A/B choice from the last boot's partition) and
+  `BOOT_INFO` (`set_boot_info`).
 - ✅ **TEST-2 `just test` / `just lint` exercise every feature** — `sim` and `elf` aren't in `default`
   (`Cargo.toml`), so without `--all-features` the test binary doesn't even compile `sim.rs` or the `elf`-gated
   tests in `image.rs`, and `cargo clippy --all-targets` misses them the same way. `justfile`'s `test` and `lint`

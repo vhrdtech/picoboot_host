@@ -3,6 +3,7 @@ use std::time::Duration;
 use crate::Error;
 use crate::image::Image;
 use crate::io::{IoError, PicobootIo};
+use crate::partition::{self, BootInfo, PartitionTable, Uf2Target};
 use crate::proto::{self, Cmd, CmdId, FLASH_PAGE_SIZE, FLASH_SECTOR_SIZE, Reboot2, Status};
 
 /// What [Picoboot::flash] is doing, for a progress bar.
@@ -149,11 +150,18 @@ impl<I: PicobootIo> Picoboot<I> {
         self.cmd(reboot.cmd(delay), &[]).await.map(drop)
     }
 
-    /// RP2350 `GET_INFO` with `PICOBOOT_GET_INFO_SYS`: the words the boot ROM returns for `flags`, the first word
-    /// being the number of words that follow.
+    /// RP2350 `GET_INFO` with `PICOBOOT_GET_INFO_SYS`: the words the boot ROM returns for `flags`, without the count
+    /// word in front; the first is the flags it supports.
     pub async fn get_sys_info(&mut self, flags: u32) -> Result<Vec<u32>, Error> {
+        self.get_info(proto::GET_INFO_SYS, flags).await
+    }
+
+    /// RP2350 `GET_INFO` of `info_type` with `param0`: the reply's words, without the count word in front.
+    pub async fn get_info(&mut self, info_type: u8, param0: u32) -> Result<Vec<u32>, Error> {
         let len = proto::GET_INFO_MAX_LEN;
-        let data = self.cmd(proto::get_sys_info(flags, len), &[]).await?;
+        let data = self
+            .cmd(proto::get_info(info_type, param0, len), &[])
+            .await?;
         let words: Vec<u32> = data
             .as_chunks::<4>()
             .0
@@ -162,6 +170,28 @@ impl<I: PicobootIo> Picoboot<I> {
             .collect();
         let n = words.first().copied().unwrap_or(0) as usize;
         Ok(words.into_iter().skip(1).take(n).collect())
+    }
+
+    /// The partition table the boot ROM loaded, `None` without one (RP2350).
+    pub async fn partition_table(&mut self) -> Result<Option<PartitionTable>, Error> {
+        let flags = partition::PT_INFO | partition::PT_LOCATION_AND_FLAGS;
+        let words = self.get_info(partition::GET_INFO_PARTITION, flags).await?;
+        PartitionTable::from_get_info(&words)
+    }
+
+    /// Where the boot ROM would write a UF2 of `family` (`image::family`): in an A/B pair, the partition that did
+    /// not boot (RP2350).
+    pub async fn uf2_target(&mut self, family: u32) -> Result<Uf2Target, Error> {
+        let words = self
+            .get_info(partition::GET_INFO_UF2_TARGET_PARTITION, family)
+            .await?;
+        Uf2Target::from_get_info(&words)
+    }
+
+    /// How the chip last booted (RP2350).
+    pub async fn boot_info(&mut self) -> Result<BootInfo, Error> {
+        let words = self.get_sys_info(partition::SYS_INFO_BOOT_INFO).await?;
+        BootInfo::from_sys_info(&words)
     }
 
     /// The 64-bit chip id (RP2350), as the boot ROM shows it in its USB serial number.

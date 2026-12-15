@@ -24,6 +24,10 @@ pub mod family {
     pub const RP2350_ARM_NS: u32 = 0xe48b_ff5b;
 }
 
+/// The ELF section with an RP2350 firmware's partition table: not loaded with the image (an `INFO` section), as the
+/// table lives in flash outside the image's partition.
+pub const PARTITION_TABLE_SECTION: &str = ".rp_partition_table";
+
 /// Address of the dummy block picotool adds to RP2350 UF2 files against erratum RP2350-E10; it is not part of the
 /// image and is skipped.
 const RP2350_E10_DUMMY_ADDR: u32 = 0x10ff_ff00;
@@ -167,6 +171,22 @@ impl Image {
         Ok(image)
     }
 
+    /// The partition table an RP2350 firmware brings along: the contents of its ELF section [PARTITION_TABLE_SECTION],
+    /// a `PARTITION_TABLE` block for flash offset 0; `None` without that section.
+    #[cfg(feature = "elf")]
+    pub fn partition_table_from_elf(bytes: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        use object::{Object, ObjectSection};
+
+        let elf = object::File::parse(bytes).map_err(|e| Error::Image(format!("ELF: {e}")))?;
+        let Some(section) = elf.section_by_name(PARTITION_TABLE_SECTION) else {
+            return Ok(None);
+        };
+        let data = section
+            .data()
+            .map_err(|e| Error::Image(format!("ELF: {PARTITION_TABLE_SECTION}: {e}")))?;
+        Ok(Some(data.to_vec()))
+    }
+
     /// Add bytes at `addr`, merged with an adjacent segment; overlapping an existing one is an error.
     pub fn add(&mut self, addr: u32, data: &[u8]) -> Result<(), Error> {
         if data.is_empty() {
@@ -227,6 +247,25 @@ impl Image {
             },
         );
         Ok(())
+    }
+
+    /// The image moved into a partition at `start` (a flash offset): an RP2350 runs the partition it boots from at
+    /// [FLASH_BASE] (address translation, datasheet 5.1.19), so a firmware for a partition is linked at
+    /// [FLASH_BASE] and written at `FLASH_BASE + start`. An error when it does not fit in `size` bytes.
+    pub fn into_partition(mut self, start: u32, size: u32) -> Result<Self, Error> {
+        let end = self
+            .segments
+            .last()
+            .map_or(FLASH_BASE as u64, |s| s.addr as u64 + s.data.len() as u64);
+        if end - FLASH_BASE as u64 > size as u64 {
+            return Err(Error::Image(format!(
+                "the image ends at {end:#010x}, past the {size:#x} bytes of the partition at {start:#x}"
+            )));
+        }
+        for s in &mut self.segments {
+            s.addr += start;
+        }
+        Ok(self)
     }
 
     /// Image bytes in total.
@@ -340,6 +379,7 @@ pub(crate) mod tests {
     /// segment `seg`.
     #[cfg(feature = "elf")]
     pub(crate) struct ElfSection {
+        pub name: &'static str,
         pub seg: usize,
         pub sh_type: u32,
         pub flags: u32,
@@ -389,9 +429,16 @@ pub(crate) mod tests {
         }
         if !sections.is_empty() {
             const SHDR_LEN: u16 = 40;
-            // the section names: one empty name
+            // the section names: the empty name first
             let strtab_off = bytes.len() as u32;
             bytes.push(0);
+            let mut name_offsets = vec![];
+            for section in sections {
+                name_offsets.push(bytes.len() as u32 - strtab_off);
+                bytes.extend_from_slice(section.name.as_bytes());
+                bytes.push(0);
+            }
+            let strtab_len = bytes.len() as u32 - strtab_off;
             let shoff = bytes.len() as u32;
             let shnum = sections.len() as u16 + 2;
             bytes[32..36].copy_from_slice(&shoff.to_le_bytes()); // e_shoff
@@ -399,8 +446,11 @@ pub(crate) mod tests {
             bytes[48..50].copy_from_slice(&shnum.to_le_bytes()); // e_shnum
             bytes[50..52].copy_from_slice(&(shnum - 1).to_le_bytes()); // e_shstrndx: the last one
             bytes.extend_from_slice(&[0; SHDR_LEN as usize]); // the null section
-            for section in sections {
+            for (section, name) in sections.iter().zip(name_offsets) {
                 let mut shdr = [0u8; SHDR_LEN as usize];
+                if !section.name.is_empty() {
+                    shdr[0..4].copy_from_slice(&name.to_le_bytes()); // sh_name
+                }
                 shdr[4..8].copy_from_slice(&section.sh_type.to_le_bytes());
                 shdr[8..12].copy_from_slice(&section.flags.to_le_bytes());
                 shdr[12..16].copy_from_slice(&segs[section.seg].vaddr.to_le_bytes()); // sh_addr
@@ -411,7 +461,7 @@ pub(crate) mod tests {
             let mut strtab = [0u8; SHDR_LEN as usize];
             strtab[4..8].copy_from_slice(&object::elf::SHT_STRTAB.0.to_le_bytes());
             strtab[16..20].copy_from_slice(&strtab_off.to_le_bytes());
-            strtab[20..24].copy_from_slice(&1u32.to_le_bytes());
+            strtab[20..24].copy_from_slice(&strtab_len.to_le_bytes());
             bytes.extend_from_slice(&strtab);
         }
         bytes
@@ -486,18 +536,21 @@ pub(crate) mod tests {
             ],
             &[
                 ElfSection {
+                    name: "",
                     seg: 0,
                     sh_type: SHT_PROGBITS.0,
                     flags: alloc,
                     size: 16,
                 },
                 ElfSection {
+                    name: "",
                     seg: 1,
                     sh_type: SHT_NOBITS.0,
                     flags: alloc | SHF_WRITE.0 as u32,
                     size: 32,
                 },
                 ElfSection {
+                    name: "",
                     // .gnu.sgstubs: empty, at the start of the RAM segment's file bytes
                     seg: 1,
                     sh_type: SHT_PROGBITS.0,
@@ -524,6 +577,7 @@ pub(crate) mod tests {
                 memsz: 16,
             }],
             &[ElfSection {
+                name: "",
                 seg: 0,
                 sh_type: SHT_PROGBITS.0,
                 flags: SHF_ALLOC.0 as u32,
@@ -566,5 +620,70 @@ pub(crate) mod tests {
         assert_eq!(sectors[1].data[103], 7);
         assert_eq!(sectors[1].data[104], 0xFF);
         assert_eq!(&sectors[2].data[..5], &[9, 9, 9, 9, 0xFF]);
+    }
+
+    /// A firmware's partition table rides in a section of its own, outside the image.
+    #[cfg(feature = "elf")]
+    #[test]
+    fn elf_partition_table_section() {
+        use object::elf::{SHF_ALLOC, SHT_PROGBITS};
+        static TABLE: [u8; 8] = [0xd3, 0xde, 0xff, 0xff, 0x0a, 0x06, 0x00, 0x82];
+        let image = ElfSeg {
+            paddr: FLASH_BASE,
+            vaddr: FLASH_BASE,
+            data: &[1; 16],
+            memsz: 16,
+        };
+        let text = ElfSection {
+            name: ".text",
+            seg: 0,
+            sh_type: SHT_PROGBITS.0,
+            flags: SHF_ALLOC.0 as u32,
+            size: 16,
+        };
+        let without = elf32_sections(&[image], &[text]);
+        assert_eq!(Image::partition_table_from_elf(&without).unwrap(), None);
+
+        let image = ElfSeg {
+            paddr: FLASH_BASE,
+            vaddr: FLASH_BASE,
+            data: &[1; 16],
+            memsz: 16,
+        };
+        let text = ElfSection {
+            name: ".text",
+            seg: 0,
+            sh_type: SHT_PROGBITS.0,
+            flags: SHF_ALLOC.0 as u32,
+            size: 16,
+        };
+        let table = ElfSeg {
+            paddr: 0,
+            vaddr: 0,
+            data: &TABLE,
+            memsz: 8,
+        };
+        let pt = ElfSection {
+            name: PARTITION_TABLE_SECTION,
+            seg: 1,
+            sh_type: SHT_PROGBITS.0,
+            flags: 0,
+            size: 8,
+        };
+        let with = elf32_sections(&[image, table], &[text, pt]);
+        assert_eq!(
+            Image::partition_table_from_elf(&with).unwrap().as_deref(),
+            Some(&TABLE[..])
+        );
+    }
+
+    #[test]
+    fn into_partition_moves_the_image() {
+        let image = Image::from_bin(FLASH_BASE, vec![7; 5000]).unwrap();
+        let moved = image.clone().into_partition(0x1f_d000, 0x1f_b000).unwrap();
+        assert_eq!(moved.segments[0].addr, FLASH_BASE + 0x1f_d000);
+        assert_eq!(moved.len(), 5000);
+        let err = image.into_partition(0x2000, 4096).unwrap_err();
+        assert!(err.to_string().contains("past the"), "{err}");
     }
 }
